@@ -9,6 +9,8 @@ It is written in C for DJGPP and uses the Hanla Pro 3.0 Hangul library
 (DJGPP port). It runs in 640x480 16-color VGA mode, on real DOS or in
 DOSBox.
 
+![Doogie Diary showing an entry](screenshots/diary.png)
+
 ## Features
 
 - One entry per day, with the date filled in at the start

@@ -1814,7 +1814,7 @@ static void settings(void)
 
 static char *helptext[] = {
     "",
-    "@–‹¡ ·©‹¡¸w 1.0",
+    "@–‹¡ ·©‹¡¸w 1.1",
     "@Ïa¡‹aœ£·: Ða“i­¡ (2026)",
     "",
     "@ÐeœaÏa¡ 3.0 Ðe‹i œa·¡§aœáŸ¡· DJGPP ·¡¯¢Ìe·a¡  e—k",

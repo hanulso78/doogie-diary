@@ -1,0 +1,14 @@
+# Build output
+*.exe
+*.EXE
+*.o
+
+# Diary data and settings of a user
+DIARY.DB
+DIARY.CFG
+DIARY/
+*.OLD
+
+# Screenshots and test runs
+*.BMP
+*.bmp

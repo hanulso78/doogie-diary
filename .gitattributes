@@ -1,0 +1,2 @@
+# diary.c is generated with its Hangul in Johab: keep its bytes as they are
+diary.c -text -diff

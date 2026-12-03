@@ -86,7 +86,8 @@ python addentries.py doogie.txt DIARY.DB
 ```
 
 They are stored as plain text and encrypted the next time `diary.exe`
-starts. Days that already have an entry are left alone.
+starts. Days that already have an entry are left alone; with `--replace`
+their entries are replaced.
 
 *Doogie Howser, M.D.* belongs to its makers; this project is not
 affiliated with them.

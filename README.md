@@ -17,10 +17,12 @@ DOSBox.
 - Line editor with Hangul and English input, insert and overwrite modes,
   and scrolling for entries longer than the screen
 - Calendar (F3) that marks the days with an entry
-- Replay (F5): the entry is typed out again, a character at a time
+- Replay (F5): the entry is typed out again a key at a time, with the
+  cursor, and Hangul syllables built up as they are while typing
+  (ㄷ, 다, 달, 닭)
 - Settings (F9): title, colors of the paper, ink, title box and status
-  line (including key names, separators and text on it), 9 fonts, and a
-  password
+  line (including key names, separators and text on it), 9 fonts, the
+  Hangul keyboard (2-set, or 3-set 390 or 389), and a password
 - All entries are kept in a single file, `DIARY.DB`, and are always
   stored encrypted (XTEA in counter mode). Without a password a key built
   into the program is used, which only keeps the text out of file viewers;

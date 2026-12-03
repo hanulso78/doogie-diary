@@ -50,7 +50,7 @@
 #define SETX 15
 #define SETY 6
 #define SETW 50
-#define SETH 17
+#define SETH 18
 
 #define MAXLINES 500
 #define STATUSY  30
@@ -351,11 +351,18 @@ static font_t fonts[] = {
 
 #define NFONTS ((int)(sizeof(fonts) / sizeof(fonts[0])))
 
+/* The Hangul keyboards the library knows */
+
+static char *keyboards[] = {"–¤é¯¢", "­A¤é¯¢ 390", "­A¤é¯¢ 389"};
+
+#define NKEYBOARDS ((int)(sizeof(keyboards) / sizeof(keyboards[0])))
+
 static struct {
     char title[MAXTITLE + 1];
     int paper, ink, box, bar, font;
     int barink, keyink, sepink;         /* -1: chosen to go with the bar */
-} cfg = {"a· ·©‹¡", 0, 15, 4, -1, 0, -1, -1, -1};  /* bar -1: as the box */
+    int keyboard;                       /* Index into keyboards          */
+} cfg = {"a· ·©‹¡", 0, 15, 4, -1, 0, -1, -1, -1, 0};  /* bar -1: as the box */
 
 static void loadcfg(void)
 {
@@ -381,6 +388,7 @@ static void loadcfg(void)
         else if (strcmp(line, "barink") == 0) cfg.barink = atoi(value);
         else if (strcmp(line, "keyink") == 0) cfg.keyink = atoi(value);
         else if (strcmp(line, "sepink") == 0) cfg.sepink = atoi(value);
+        else if (strcmp(line, "keyboard") == 0) cfg.keyboard = atoi(value);
         else if (strcmp(line, "font") == 0) cfg.font = atoi(value);
         else if (strcmp(line, "salt") == 0) {
             strncpy(cfgsalt, value, 16);
@@ -396,6 +404,7 @@ static void loadcfg(void)
     if (cfg.barink < -1 || cfg.barink >= NCOLORS) cfg.barink = -1;
     if (cfg.keyink < -1 || cfg.keyink >= NCOLORS) cfg.keyink = -1;
     if (cfg.sepink < -1 || cfg.sepink >= NCOLORS) cfg.sepink = -1;
+    if (cfg.keyboard < 0 || cfg.keyboard >= NKEYBOARDS) cfg.keyboard = 0;
     if (cfg.font < 0 || cfg.font >= NFONTS) cfg.font = 0;
     if (cfg.ink == cfg.paper) cfg.ink = (cfg.paper == 15) ? 13 : 15;
 }
@@ -410,6 +419,7 @@ static void savecfg(void)
             cfg.font);
     fprintf(fp, "barink=%d\r\nkeyink=%d\r\nsepink=%d\r\n", cfg.barink,
             cfg.keyink, cfg.sepink);
+    fprintf(fp, "keyboard=%d\r\n", cfg.keyboard);
     if (cfgcheck[0] != '\0')
         fprintf(fp, "salt=%s\r\ncheck=%s\r\n", cfgsalt, cfgcheck);
     fclose(fp);
@@ -460,6 +470,17 @@ static void applyfont(void)
 {
     registerhanfont(fonts[cfg.font].han);
     registerengfont(fonts[cfg.font].eng);
+}
+
+/* Use the Hangul keyboard of the settings for all input */
+
+static void applykeyboard(void)
+{
+    switch (cfg.keyboard) {
+    case 1:  hsethan390board(true); break;
+    case 2:  hsethan389board(true); break;
+    default: hsethan2board(true);   break;
+    }
 }
 
 
@@ -552,7 +573,7 @@ static void status(char *text)
 static void viewstatus(void)
 {
     status(" ~F1~ •¡¶‘ i|~Enter~ ¸b¬÷|~F3~ ”ib|~F5~ ¸¬—|~F9~ ¬é¸÷|~Del~ »¡¶‘"
-           "|~¹Á¶~ i¼a|~Esc~ ¹·ža");
+           "|~¹Á/¶~ i¼a|~Esc~ ¹·ža");
 }
 
 /* The day of the week, above the right end of the writing area */
@@ -1264,43 +1285,168 @@ static void writeentry(void)
     }
 }
 
-/* Type the entry out again, a character at a time; a key ends it */
+/*
+ * The steps in which a Hangul syllable in Johab grows while it is typed:
+ * the initial consonant, then the vowel, then the final consonant, with
+ * the first part of a complex vowel or final first (…¡ before …Á, œA before
+ * „J).  Returns the number of steps put into step; the last is the
+ * syllable itself.  A code that is not a Hangul syllable has one step.
+ */
+
+#define JFILL_INITIAL 1     /* Fill codes of Johab */
+#define JFILL_MEDIAL  2
+#define JFILL_FINAL   1
+
+static int johabsteps(unsigned code, unsigned step[5])
+{
+    unsigned initial = (code >> 10) & 31, medial = (code >> 5) & 31;
+    unsigned final = code & 31, first;
+    int n = 0;
+
+    if ((code >> 8) < 0x84 || (code >> 8) > 0xd3) {
+        step[0] = code;
+        return 1;
+    }
+    if (initial != JFILL_INITIAL)
+        step[n++] = 0x8000 | (initial << 10) | (JFILL_MEDIAL << 5) |
+                    JFILL_FINAL;
+    if (medial != JFILL_MEDIAL) {
+        switch (medial) {
+        case 14: case 15: case 18: first = 13; break;   /* …Á …á †A: …¡ */
+        case 21: case 22: case 23: first = 20; break;   /* †¡ †Á †á: † */
+        case 28:                   first = 27; break;   /* ‡: ‡a        */
+        default:                   first = 0;  break;
+        }
+        if (first != 0)
+            step[n++] = 0x8000 | (initial << 10) | (first << 5) | JFILL_FINAL;
+        step[n++] = 0x8000 | (initial << 10) | (medial << 5) | JFILL_FINAL;
+    }
+    if (final != JFILL_FINAL) {
+        if (final == 4) first = 2;                      /* „D: ˆA        */
+        else if (final == 6 || final == 7) first = 5;   /* „F „G: A     */
+        else if (final >= 10 && final <= 16) first = 9; /* „J to „P: œA  */
+        else if (final == 20) first = 19;               /* „T: ¤A        */
+        else first = 0;
+        if (first != 0)
+            step[n++] = (code & ~31u) | first;
+        step[n++] = code;
+    }
+    if (n == 0 || step[n - 1] != code) step[n++] = code;
+    return n;
+}
+
+/*
+ * The cursor of the replay, drawn as in writing: a frame around a Hangul
+ * syllable that is being built, a line under the cell where the next
+ * character goes.  It is taken away by drawing the framed cell again, or
+ * by painting the line over (the cell is still empty then).
+ */
+
+static byte framed[3];          /* The character in the frame       */
+static int framex, framey;      /* Its place; framex 0: no frame     */
+static int underx, undery;      /* The cell underlined; 0: none      */
+
+static void hidecursor(void)
+{
+    if (framex != 0) {
+        hputsxy(framex, framey, framed);
+        framex = 0;
+    }
+    if (underx != 0) {
+        int px = (underx - 1) * 8, py = (undery - 1) * 16;
+
+        hsolidbarpxy(px, py + 14, px + 7, py + 15, PAPER);
+        underx = 0;
+    }
+}
+
+static void showframe(int x, int y, const byte *cell)
+{
+    int px = (x - 1) * 8, py = (y - 1) * 16;
+
+    strcpy((char *)framed, (const char *)cell);
+    framex = x, framey = y;
+    hrectangle(px, py, px + 15, py + 15, BOX);
+}
+
+static void showunder(int x, int y)
+{
+    int px = (x - 1) * 8, py = (y - 1) * 16;
+
+    if (x >= PADX + PADW) return;       /* Past the end of the line */
+    underx = x, undery = y;
+    hsolidbarpxy(px, py + 14, px + 7, py + 15, BOX);
+}
+
+/* Wait as long as a key takes to be typed; true if a key was pressed */
+
+static bool keystroke(void)
+{
+    if (keypressed()) return true;
+    delay(120 + rand() % 80);
+    return keypressed();
+}
+
+/* Type the entry out again, a key at a time, Hangul syllables growing */
+/* as they do while being typed, with the cursor; a key ends it        */
 
 static void replay(void)
 {
     byte cell[3];
-    int i, j;
+    unsigned step[5];
+    int i, j, k, n, x, y;
 
     top = 0;
+    framex = underx = 0;
     hclrscrxy(PADX, PADY, PADX + PADW - 1, PADY + PADH - 1);
     status(" ¸¬— º—...  ´a¢ ‹i®Aa ’Ÿa¡e  ñÂ““¡”a.");
     for (i = 0; i < nlines; i++) {
+        hidecursor();
         if (i >= top + PADH) {      /* Make room for the next line */
-            int k;
-
             top = i - PADH + 1;
             for (k = top; k < i; k++) drawline(k);
             hclrscrxy(PADX, PADY + PADH - 1, PADX + PADW - 1,
                       PADY + PADH - 1);
         }
-        for (j = 0; doc[i][j] != '\0'; ) {
-            int size = fit(doc[i] + j, 2);
+        y = PADY + i - top;
+        showunder(PADX, y);         /* <Enter>: the cursor at the start */
+        if (i > 0 && keystroke()) goto stop;
 
-            if (size == 0) size = 1;
-            memcpy(cell, doc[i] + j, size);
-            cell[size] = '\0';
-            hputsxy(PADX + j, PADY + i - top, cell);
-            j += size;
-            if (keypressed()) {
-                getxch();
-                settop(top);
-                drawtext();
-                return;
+        for (j = 0; doc[i][j] != '\0'; ) {
+            int size = ((doc[i][j] & 0x80) && doc[i][j + 1] != '\0') ? 2 : 1;
+
+            if (size == 2)
+                n = johabsteps((doc[i][j] << 8) | doc[i][j + 1], step);
+            else {
+                n = 1;
+                step[0] = doc[i][j];
             }
-            if (cell[0] != ' ') delay(70 + rand() % 60);
+            x = PADX + j;
+            for (k = 0; k < n; k++) {
+                if (size == 2) {
+                    cell[0] = (byte)(step[k] >> 8);
+                    cell[1] = (byte)step[k];
+                } else cell[0] = (byte)step[k];
+                cell[size] = '\0';
+                hidecursor();
+                hputsxy(x, y, cell);
+                if (size == 2) showframe(x, y, cell);
+                else showunder(x + 1, y);
+                if (cell[0] != ' ' && keystroke()) goto stop;
+            }
+            j += size;
         }
     }
+    if (keystroke()) goto stop;     /* The last character stays a moment */
+    hidecursor();
     drawscrollbar();
+    return;
+
+stop:
+    getxch();
+    framex = underx = 0;            /* Drawing the text takes them away */
+    settop(top);
+    drawtext();
 }
 
 static bool confirm(char *question)
@@ -1442,7 +1588,7 @@ static void redraw(void)
 
 /** The settings window ****************************************************/
 
-#define NITEMS 10
+#define NITEMS 11
 
 /* The colors on the status line can also be left to the program */
 
@@ -1459,14 +1605,14 @@ static int nextink(int value, int delta)
 /* The status line while the settings are open; it shows the colors */
 /* of the status line as they are set                               */
 
-#define SETSTATUS " ¥e‰wÐa¡e ¤a¡ ¸â¶w–S“¡”a|~¬wÐa~ ‰¡Ÿa‹¡|~¹Á¶~ ¤aŽ‹¡" \
+#define SETSTATUS " ¥e‰wÐa¡e ¤a¡ ¸â¶w–S“¡”a|~¬w/Ða~ ‰¡Ÿa‹¡|~¹Á/¶~ ¤aŽ‹¡" \
                   "|~Enter~ ¥e‰w|~Esc~ ”h‹¡"
 
 static void drawsetitem(int i, bool selected)
 {
     static char *label[NITEMS] = {
         "¹A¡¢", "¤‰w¬‚", "‹i¸a¬‚", "¹A¡¢ ¬w¸a¬‚", "¬wÈº‰ ¬‚",
-        "”eÂ‚Ç¡ ¬‚", "Š¦…¬å ¬‚", "¬é¡w ¬‚", "‹i©", "´qÑ¡"
+        "”eÂ‚Ç¡ ¬‚", "Š¦…¬å ¬‚", "¬é¡w ¬‚", "‹i©", "¸aÌe", "´qÑ¡"
     };
     char value[80], text[80];
 
@@ -1480,6 +1626,7 @@ static void drawsetitem(int i, bool selected)
     case 6:  sprintf(value, "< %s >", inkname(cfg.sepink));      break;
     case 7:  sprintf(value, "< %s >", inkname(cfg.barink));      break;
     case 8:  sprintf(value, "< %s >", fonts[cfg.font].name);     break;
+    case 9:  sprintf(value, "< %s >", keyboards[cfg.keyboard]);  break;
     default: sprintf(value, "%s", haskey ? "ˆéa ·¶·q" : "´ô·q");  break;
     }
     sprintf(text, " %-12s %-32s", label[i], value);
@@ -1510,7 +1657,7 @@ static void drawsettext(int item)
     hsetcolor(YELLOW);
     putcentered(SETY + 1, "¬é¸÷");
     hsetcolor(HINT);
-    putcentered(SETY + SETH - 3, "¬wÐa ‰¡Ÿa‹¡   ¹Á¶ ¤aŽ‹¡");
+    putcentered(SETY + SETH - 3, "¬w/Ða ‰¡Ÿa‹¡   ¹Á/¶ ¤aŽ‹¡");
     putcentered(SETY + SETH - 2, "Enter ¥e‰w   Esc ”h‹¡");
     hsetbkcolor(PAPER);
     hsetcolor(INK);
@@ -1599,7 +1746,7 @@ static void settings(void)
                 edittitle();
                 drawheader();           /* Only what the title touches */
                 drawsetitem(item, true);
-            } else if (item == 9) {
+            } else if (item == 10) {
                 changepassword();
                 drawsetitem(item, true);
                 status(SETSTATUS);
@@ -1635,6 +1782,11 @@ static void settings(void)
                 applyfont();
                 repaint(item);
                 break;
+            case 9:
+                cfg.keyboard = (cfg.keyboard + delta + NKEYBOARDS) %
+                               NKEYBOARDS;
+                applykeyboard();
+                break;
             }
             applycolors();
             if (item != 0) drawsetitem(item, true);
@@ -1662,22 +1814,22 @@ static void settings(void)
 
 static char *helptext[] = {
     "",
-    "@–‹¡ ·©‹¡¸w 1.0  (2026‘e)",
-    "@ˆ¤i: Ða“i­¡",
+    "@–‹¡ ·©‹¡¸w 1.0",
+    "@Ïa¡‹aœ£·: Ða“i­¡ (2026)",
     "",
     "@ÐeœaÏa¡ 3.0 Ðe‹i œa·¡§aœáŸ¡· DJGPP ·¡¯¢Ìe·a¡  e—k",
     "@ÑÁ¡e·e 'Àå¸­¡‘e –‹¡'· ÄñÏAÈá ·©‹¡Ÿi ¥¥˜ö¯s“¡”a.",
     "",
     "[¥¡‹¡]  ~Enter~ ¸b¬÷  ~F3~ ”ib  ~F5~ ¸¬—  ~F9~ ¬é¸÷  ~Del~ »¡¶‘",
-    "        ~¹Á¶~ Ðaž ´|–á  ~Ctrl+¹Á¶~ ¸b¬÷i  ~Home~ µ¡“i",
-    "        ~¬wÐa~ ~PgUp~ ~PgDn~ ¯aÇa©  ~Esc~ ¹·ža",
+    "        ~¹Á/¶~ Ðaž ´|–á  ~Ctrl+¹Á/¶~ ¸b¬÷i  ~Home~ µ¡“i",
+    "        ~¬w/Ða~ ~PgUp~ ~PgDn~ ¯aÇa©  ~Esc~ ¹·ža",
     "",
     "[¸b¬÷]  ~Alt-X~ ¸b¬÷  aÃ±  ~Esc~ Âá­¡  ~Ins~ ¬s·³/®¸÷",
     "        ~Shift-Space~ ~F2~ Ðe/µw  ~Enter~ º‰ a’‹¡",
     "        ~Backspace~ ~Del~ º‰ ·µ‹¡  ~Ctrl+Home~/~End~ Àá·q/{",
     "",
     "[”ib]  ~¤wÐ·Ç¡~ i¼a  ~PgUp~ ~PgDn~ ”i  ~Ctrl+PgUp~ ~PgDn~ Ð",
-    "        ~Ctrl+¹Á¶~ ¸b¬÷i  ~Home~ µ¡“i  ~Enter~ µi‹¡",
+    "        ~Ctrl+¹Á/¶~ ¸b¬÷i  ~Home~ µ¡“i  ~Enter~ µi‹¡",
     "",
 };
 
@@ -1840,7 +1992,7 @@ static bool calendar(long *date)
     hsetbkcolor(BLACK);
     hsetcolor(HINT);
     hputsxy(CALX + 2, CALY + 11, "¤wÐ·Ç¡ i¼a  PgUp/PgDn ”i  * ¸b¬÷i");
-    hputsxy(CALX + 2, CALY + 12, "Ctrl+¹Á¶ ¸b¬÷i¡  Enter µi‹¡  Esc");
+    hputsxy(CALX + 2, CALY + 12, "Ctrl+¹Á/¶ ¸b¬÷i¡  Enter µi‹¡  Esc");
     hsetbkcolor(PAPER);
     hsetcolor(INK);
     status(" ”ib: i¼aŸi ‰¡Ÿa‰¡ ~Enter~Ÿi ’Ÿa­A¶a.");
@@ -1936,6 +2088,7 @@ void main(void)
 
     applyfont();
     applycolors();
+    applykeyboard();
     _hookhangulmodetoggle = hookhangulmodetoggle;
     _hookinsertmodetoggle = hookinsertmodetoggle;
     sethangulkeys();

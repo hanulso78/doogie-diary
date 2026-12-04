@@ -1097,8 +1097,7 @@ static int editline(int cur, int *col, keyqueue_t *pending)
     int nsyl = 0;       /* The keys of the character being built; -1 */
                         /* when they are not known                   */
     int action = A_NONE, k, curp, len, i;
-    bool printable, wascombi, atend;
-    byte b0 = 0, b1 = 0;
+    bool printable, wascombi, atend, isnew;
 
     hgotoxy(PADX, PADY + cur - top);
     line = line_getline(text, PADW);
@@ -1153,14 +1152,20 @@ static int editline(int cur, int *col, keyqueue_t *pending)
         wascombi = line_iscombi(line);
         curp = line_getcurp(line);
         atend = wascombi && curp >= PADW - 3 && usedlen(line) <= curp + 2;
-        if (wascombi) b0 = line->str[curp], b1 = line->str[curp + 1];
         if (atend) memcpy(saved, line->str, curp);
 
         line_getline_c(&line, &xkey);
         if (line_isend(line)) break;
 
+        /* Whether the key began a new character: the one before it  */
+        /* was then completed (input.hstr).  At the end of the line  */
+        /* the cursor may stay where it was, on the old character    */
+
+        isnew = line_iscombi(line) &&
+                (!wascombi || line->input.hstr[0] != '\0');
+
         if (atend && printable && nsyl > 0 &&
-            !(line_iscombi(line) && line_getcurp(line) == curp)) {
+            (!line_iscombi(line) || isnew)) {
             /* The key did not combine and there is no room after the  */
             /* character that was being built: the line ends before it, */
             /* and its keys and this one are typed again on the next   */
@@ -1176,6 +1181,16 @@ static int editline(int cur, int *col, keyqueue_t *pending)
             break;
         }
 
+        if (printable && !line_iscombi(line) &&
+            line_getcurp(line) > PADW - 2 &&
+            line_getcurp(line) >= usedlen(line)) {
+            /* The line has just been filled: go on below at once */
+            action = A_WRAP;
+            xkey_set(&xkey, _key.enter);
+            line_getline_c(&line, &xkey);
+            break;
+        }
+
         /* Follow the keys of the character being built */
 
         if (k == NUL) continue;
@@ -1185,14 +1200,14 @@ static int editline(int cur, int *col, keyqueue_t *pending)
                 line_getcurp(line) == curp)
                 nsyl--;
             else nsyl = -1;
-        } else if (wascombi && line_getcurp(line) == curp) {
+        } else if (!isnew) {
             if (nsyl >= 0 && nsyl < MAXPENDING - 1) syl[nsyl++] = xkey;
             else nsyl = -1;
         } else {
-            /* A new character: it may have taken the last consonant */
-            /* of the one before (닭 + ㅏ -> 달가)                    */
-            if (wascombi && nsyl > 0 &&
-                (line->str[curp] != b0 || line->str[curp + 1] != b1))
+            /* A new character; with a consonant and a vowel it has taken */
+            /* the last consonant of the one before (닭 + ㅏ -> 달가)     */
+            if (wascombi && nsyl > 0 && line->input.han.initial != H1_FC &&
+                line->input.han.medial != H2_FC)
                 syl[0] = syl[nsyl - 1], syl[1] = xkey, nsyl = 2;
             else syl[0] = xkey, nsyl = 1;
         }
@@ -1891,7 +1906,7 @@ static void settings(void)
 
 static char *helptext[] = {
     "",
-    "@두기 일기장 1.1",
+    "@두기 일기장 1.2",
     "@프로그래밍: 하늘소 (2026)",
     "",
     "@한라프로 3.0 한글 라이브러리의 DJGPP 이식판으로 만듦",

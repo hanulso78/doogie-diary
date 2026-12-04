@@ -1062,16 +1062,43 @@ enum {
  * Edit line cur of the entry with the line input of the library, starting
  * at column *col.  The keys that the line input does not know, and the
  * ones that concern more than one line, end it; the function returns what
- * is to be done and the column of the cursor.  For A_WRAP the key that did
- * not fit is left in *pending and is typed again on the next line.
+ * is to be done and the column of the cursor.  For A_WRAP the keys that
+ * did not fit are left in *pending and are typed again on the next line.
+ *
+ * A Hangul character that is being built in the last cells of the line
+ * goes on below as a whole when the next key does not combine with it,
+ * so it is typed again from its keys; they are kept in syl[].
  */
 
-static int editline(int cur, int *col, xkey_t *pending)
+#define MAXPENDING 8
+
+typedef struct {
+    xkey_t key[MAXPENDING];
+    int n;
+} keyqueue_t;
+
+/* The cells in use in the line being edited, without the spaces after */
+
+static int usedlen(line_t *line)
+{
+    int len = 0;
+
+    while (len < (int)line_getmax(line) && line->str[len] != '\0') len++;
+    while (len > 0 && line->str[len - 1] == ' ') len--;
+    return len;
+}
+
+static int editline(int cur, int *col, keyqueue_t *pending)
 {
     byte *text = doc[cur];
+    byte saved[PADW + 1];
     line_t *line;
-    xkey_t xkey;
-    int action = A_NONE, k, curp, len;
+    xkey_t xkey, syl[MAXPENDING - 1];
+    int nsyl = 0;       /* The keys of the character being built; -1 */
+                        /* when they are not known                   */
+    int action = A_NONE, k, curp, len, i;
+    bool printable, wascombi, atend;
+    byte b0 = 0, b1 = 0;
 
     hgotoxy(PADX, PADY + cur - top);
     line = line_getline(text, PADW);
@@ -1083,16 +1110,18 @@ static int editline(int cur, int *col, xkey_t *pending)
     line_setcurp(line, *col, *col);
 
     do {
-        if (pending->key != NUL) {
-            xkey = *pending;
-            pending->key = NUL;
+        if (pending->n > 0) {
+            xkey = pending->key[0];
+            pending->n--;
+            for (i = 0; i < pending->n; i++)
+                pending->key[i] = pending->key[i + 1];
         } else getxkey(&xkey);
 
         k = xkey.key;
+        printable = false;
         if (k != NUL && action == A_NONE) {
             curp = line_getcurp(line);
-            len = strlen((char *)text);
-            while (len > 0 && text[len - 1] == ' ') len--;
+            len = usedlen(line);
 
             if (k == _key.enter) action = A_ENTER;
             else if (k == ESC) action = A_CANCEL;
@@ -1110,15 +1139,63 @@ static int editline(int cur, int *col, xkey_t *pending)
                 else if (k >= ' ' && k < 0x7f && curp >= len &&
                          curp > PADW - 2 && !checkhankey(&xkey)) {
                     /* No room for another character: go on below */
-                    *pending = xkey;
+                    pending->key[0] = xkey;
+                    pending->n = 1;
                     action = A_WRAP;
                 }
             }
             /* The line input ends with its enter key, which also */
             /* completes a Hangul character that is being built   */
             if (action != A_NONE) xkey_set(&xkey, _key.enter);
+            else printable = k >= ' ' && k < 0x7f && !checkhankey(&xkey);
         }
+
+        wascombi = line_iscombi(line);
+        curp = line_getcurp(line);
+        atend = wascombi && curp >= PADW - 3 && usedlen(line) <= curp + 2;
+        if (wascombi) b0 = line->str[curp], b1 = line->str[curp + 1];
+        if (atend) memcpy(saved, line->str, curp);
+
         line_getline_c(&line, &xkey);
+        if (line_isend(line)) break;
+
+        if (atend && printable && nsyl > 0 &&
+            !(line_iscombi(line) && line_getcurp(line) == curp)) {
+            /* The key did not combine and there is no room after the  */
+            /* character that was being built: the line ends before it, */
+            /* and its keys and this one are typed again on the next   */
+            /* line                                                     */
+            for (i = 0; i < nsyl; i++) pending->key[i] = syl[i];
+            pending->key[nsyl] = xkey;
+            pending->n = nsyl + 1;
+            action = A_WRAP;
+            xkey_set(&xkey, _key.enter);
+            line_getline_c(&line, &xkey);
+            memcpy(text, saved, curp);
+            text[curp] = '\0';
+            break;
+        }
+
+        /* Follow the keys of the character being built */
+
+        if (k == NUL) continue;
+        if (!line_iscombi(line)) nsyl = 0;
+        else if (!printable) {
+            if (k == _key.delleft && wascombi && nsyl > 0 &&
+                line_getcurp(line) == curp)
+                nsyl--;
+            else nsyl = -1;
+        } else if (wascombi && line_getcurp(line) == curp) {
+            if (nsyl >= 0 && nsyl < MAXPENDING - 1) syl[nsyl++] = xkey;
+            else nsyl = -1;
+        } else {
+            /* A new character: it may have taken the last consonant */
+            /* of the one before (”j + „a -> ”iˆa)                    */
+            if (wascombi && nsyl > 0 &&
+                (line->str[curp] != b0 || line->str[curp + 1] != b1))
+                syl[0] = syl[nsyl - 1], syl[1] = xkey, nsyl = 2;
+            else syl[0] = xkey, nsyl = 1;
+        }
     } while (!line_isend(line));
 
     *col = _lastp;
@@ -1160,7 +1237,7 @@ static bool confirm(char *question);
 static void writeentry(void)
 {
     char prefix[40];
-    xkey_t pending;
+    keyqueue_t pending;
     int cur, col, action, want, i;
     int dirty = 0;      /* The first line that has to be drawn again */
 
@@ -1174,7 +1251,7 @@ static void writeentry(void)
     keepbefore();
     cur = nlines - 1;
     col = strlen((char *)doc[cur]);
-    pending.key = NUL;
+    pending.n = 0;
 
     _hangulmode = true;
     hookhangulmodetoggle(_hangulmode);
@@ -1216,12 +1293,12 @@ static void writeentry(void)
             break;
         case A_WRAP:
             if (!insertline(cur + 1)) {
-                pending.key = NUL;
+                pending.n = 0;
                 break;
             }
+            dirty = cur;    /* It may have lost its last character */
             cur++;
             col = 0;
-            dirty = cur;
             break;
         case A_UP:
             if (cur > 0) cur--;

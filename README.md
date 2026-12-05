@@ -55,7 +55,7 @@ DOSBox.
 
 At run time the program keeps `DIARY.DB` (the entries) and `DIARY.CFG`
 (the settings) in the current directory. An entry is stored with a line for
-each paragraph; entries written with versions before 1.2 have a line for
+each paragraph; entries written with versions before 1.3 have a line for
 each line on the screen, so each of their lines is a paragraph of its own.
 
 ## Building

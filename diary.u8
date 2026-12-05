@@ -1956,7 +1956,7 @@ static void settings(void)
 
 static char *helptext[] = {
     "",
-    "@두기 일기장 1.2",
+    "@두기 일기장 1.3",
     "@프로그래밍: 하늘소 (2026)",
     "",
     "@한라프로 3.0 한글 라이브러리의 DJGPP 이식판으로 만듦",

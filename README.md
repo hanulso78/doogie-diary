@@ -14,15 +14,18 @@ DOSBox.
 ## Features
 
 - One entry per day, with the date filled in at the start
-- Line editor with Hangul and English input, insert and overwrite modes,
-  and scrolling for entries longer than the screen
+- Editor in which the text flows over the lines as in a word processor
+  (it is laid out again as it changes), with Hangul and
+  English input, insert and overwrite modes, and scrolling for entries
+  longer than the screen
 - Calendar (F3) that marks the days with an entry
 - Replay (F5): the entry is typed out again a key at a time, with the
   cursor, and Hangul syllables built up as they are while typing
   (ㄷ, 다, 달, 닭)
 - Settings (F9): title, colors of the paper, ink, title box and status
   line (including key names, separators and text on it), 9 fonts, the
-  Hangul keyboard (2-set, or 3-set 390 or 389), and a password
+  Hangul keyboard (2-set, or 3-set 390 or 389), where lines break (at
+  spaces, or after any character), and a password
 - All entries are kept in a single file, `DIARY.DB`, and are always
   stored encrypted (XTEA in counter mode). Without a password a key built
   into the program is used, which only keeps the text out of file viewers;
@@ -36,7 +39,7 @@ DOSBox.
 | Where    | Keys |
 |----------|------|
 | Viewing  | Enter write, F1 help, F3 calendar, F5 replay, F9 settings, Del delete the day's entry, Left/Right previous/next day, Ctrl+Left/Right previous/next day with an entry, Home today, Up/Down/PgUp/PgDn scroll, Esc quit |
-| Writing  | Alt-X finish, Esc cancel (asks if anything changed), Ins insert/overwrite, Shift-Space or F2 Hangul/English, Enter split line, Backspace/Del join lines, Ctrl+Home/End top/bottom |
+| Writing  | Alt-X finish, Esc cancel (asks if anything changed), Ins insert/overwrite, Shift-Space or F2 Hangul/English, Enter new paragraph, Home/End start/end of the line, Ctrl+Home/End start/end of the entry, PgUp/PgDn page |
 | Calendar | Arrows day, PgUp/PgDn month, Ctrl+PgUp/PgDn year, Ctrl+Left/Right day with an entry, Home today, Enter open, Esc close |
 
 ## Files
@@ -51,7 +54,9 @@ DOSBox.
 | `Makefile` | Build rules |
 
 At run time the program keeps `DIARY.DB` (the entries) and `DIARY.CFG`
-(the settings) in the current directory.
+(the settings) in the current directory. An entry is stored with a line for
+each paragraph; entries written with versions before 1.2 have a line for
+each line on the screen, so each of their lines is a paragraph of its own.
 
 ## Building
 

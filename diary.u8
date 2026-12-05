@@ -50,7 +50,7 @@
 #define SETX 15
 #define SETY 6
 #define SETW 50
-#define SETH 18
+#define SETH 19
 
 #define MAXLINES 500
 #define STATUSY  30
@@ -357,12 +357,19 @@ static char *keyboards[] = {"두벌식", "세벌식 390", "세벌식 389"};
 
 #define NKEYBOARDS ((int)(sizeof(keyboards) / sizeof(keyboards[0])))
 
+/* Where a line of the text may break */
+
+static char *wraps[] = {"단어 단위", "글자 단위"};
+
+#define NWRAPS ((int)(sizeof(wraps) / sizeof(wraps[0])))
+
 static struct {
     char title[MAXTITLE + 1];
     int paper, ink, box, bar, font;
     int barink, keyink, sepink;         /* -1: chosen to go with the bar */
     int keyboard;                       /* Index into keyboards          */
-} cfg = {"나의 일기", 0, 15, 4, -1, 0, -1, -1, -1, 0};  /* bar -1: as the box */
+    int wrap;                           /* Index into wraps              */
+} cfg = {"나의 일기", 0, 15, 4, -1, 0, -1, -1, -1, 0, 0};  /* bar -1: as box */
 
 static void loadcfg(void)
 {
@@ -389,6 +396,7 @@ static void loadcfg(void)
         else if (strcmp(line, "keyink") == 0) cfg.keyink = atoi(value);
         else if (strcmp(line, "sepink") == 0) cfg.sepink = atoi(value);
         else if (strcmp(line, "keyboard") == 0) cfg.keyboard = atoi(value);
+        else if (strcmp(line, "wrap") == 0) cfg.wrap = atoi(value);
         else if (strcmp(line, "font") == 0) cfg.font = atoi(value);
         else if (strcmp(line, "salt") == 0) {
             strncpy(cfgsalt, value, 16);
@@ -405,6 +413,7 @@ static void loadcfg(void)
     if (cfg.keyink < -1 || cfg.keyink >= NCOLORS) cfg.keyink = -1;
     if (cfg.sepink < -1 || cfg.sepink >= NCOLORS) cfg.sepink = -1;
     if (cfg.keyboard < 0 || cfg.keyboard >= NKEYBOARDS) cfg.keyboard = 0;
+    if (cfg.wrap < 0 || cfg.wrap >= NWRAPS) cfg.wrap = 0;
     if (cfg.font < 0 || cfg.font >= NFONTS) cfg.font = 0;
     if (cfg.ink == cfg.paper) cfg.ink = (cfg.paper == 15) ? 13 : 15;
 }
@@ -419,7 +428,7 @@ static void savecfg(void)
             cfg.font);
     fprintf(fp, "barink=%d\r\nkeyink=%d\r\nsepink=%d\r\n", cfg.barink,
             cfg.keyink, cfg.sepink);
-    fprintf(fp, "keyboard=%d\r\n", cfg.keyboard);
+    fprintf(fp, "keyboard=%d\r\nwrap=%d\r\n", cfg.keyboard, cfg.wrap);
     if (cfgcheck[0] != '\0')
         fprintf(fp, "salt=%s\r\ncheck=%s\r\n", cfgsalt, cfgcheck);
     fclose(fp);
@@ -804,34 +813,106 @@ static void trim(byte *line)
     while (n > 0 && line[n - 1] == ' ') line[--n] = '\0';
 }
 
+/*
+ * The entry is kept as one piece of text, body, its paragraphs separated
+ * by '\n', and is laid out in lines of PADW cells.  A line breaks after
+ * the last space that fits (spaces at its end may go past the edge), or,
+ * in a word longer than a line, after the last character that fits; or,
+ * when so set (cfg.wrap), simply after the last character that fits.
+ * doc[] holds the lines as they are shown, nlines of them.
+ */
+
+#define MAXTEXT ((int)(MAXLINES * PADW))
+#define HOLD1   0x84    /* Holds the place of a Hangul character being */
+#define HOLD2   0x41    /* built (the fill character of Johab)         */
+
+static byte body[MAXTEXT + 2];
+static int bodylen;
+static int lstart[MAXLINES + 1];    /* Where the lines begin in body   */
+static bool overflowed;             /* The text needs more than MAXLINES */
+static int pos;                     /* The cursor, in body             */
+static bool holding;                /* A character is being built at pos */
+
+static int charsize(int p)
+{
+    return ((body[p] & 0x80) && p + 1 < bodylen) ? 2 : 1;
+}
+
+static void layout(void)
+{
+    int p = 0, q, cells, brk;
+
+    nlines = 0;
+    overflowed = false;
+    for (;;) {
+        if (nlines >= MAXLINES) {
+            overflowed = true;
+            break;
+        }
+        lstart[nlines++] = p;
+        cells = 0, brk = -1, q = p;
+        while (q < bodylen && body[q] != '\n') {
+            if (body[q] == ' ') {
+                cells++, q++, brk = q;
+                continue;
+            }
+            if (cells + charsize(q) > PADW) break;
+            cells += charsize(q);
+            q += charsize(q);
+        }
+        if (q >= bodylen) break;
+        if (body[q] == '\n') p = q + 1;
+        else p = (brk > p && cfg.wrap == 0) ? brk : q;
+    }
+    lstart[nlines] = bodylen + 1;
+}
+
+/* Where the text of line i ends: before its '\n', or where the next */
+/* line begins when the line was broken by the layout                */
+
+static bool softend(int i)
+{
+    return i + 1 < nlines && body[lstart[i + 1] - 1] != '\n';
+}
+
+static int lineend(int i)
+{
+    if (i + 1 >= nlines) return bodylen;
+    return softend(i) ? lstart[i + 1] : lstart[i + 1] - 1;
+}
+
+/* Lay the text out again and put its lines into doc[] */
+
+static void builddoc(void)
+{
+    int i, n, s;
+
+    layout();
+    for (i = 0; i < nlines; i++) {
+        s = lstart[i];
+        n = lineend(i) - s;
+        if (n > PADW) n = PADW;     /* Only spaces go past the edge */
+        memcpy(doc[i], body + s, n);
+        doc[i][n] = '\0';
+        if (holding && pos >= s && pos + 1 < s + n)
+            doc[i][pos - s] = doc[i][pos - s + 1] = ' ';
+    }
+    for (; i < MAXLINES; i++) doc[i][0] = '\0';
+}
+
 static void cleardoc(void)
 {
     memset(doc, 0, sizeof(doc));
+    bodylen = 0;
+    holding = false;
     nlines = 1;
     top = 0;
 }
 
-static bool insertline(int index)
-{
-    if (nlines >= MAXLINES) return false;
-    memmove(doc[index + 1], doc[index], (nlines - index) * (PADW + 1));
-    doc[index][0] = '\0';
-    nlines++;
-    return true;
-}
-
-static void deleteline(int index)
-{
-    memmove(doc[index], doc[index + 1], (nlines - index - 1) * (PADW + 1));
-    nlines--;
-    doc[nlines][0] = '\0';
-    if (nlines == 0) nlines = 1;
-}
-
 static void load(void)
 {
-    byte *text, *p;
-    long len;
+    byte *text;
+    long len, i;
     int result;
 
     cleardoc();
@@ -841,29 +922,23 @@ static void load(void)
     if (result == 0) return;
     if (result < 0) {
         unreadable = true;
-        strcpy((char *)doc[0], "(암호가 맞지 않아 읽을 수 없는 일기입니다.)");
+        strcpy((char *)body, "(암호가 맞지 않아 읽을 수 없는 일기입니다.)");
+        bodylen = strlen((char *)body);
+        builddoc();
         return;
     }
 
-    nlines = 0;
-    for (p = text; *p != '\0' && nlines < MAXLINES; ) {
-        byte *end = p + strcspn((char *)p, "\r\n");
-        byte last = *end;
+    /* A line of the stored text is a paragraph */
 
-        *end = '\0';
-        do {    /* A line that is too long continues on the next one */
-            int n = fit(p, PADW);
-
-            memcpy(doc[nlines], p, n);
-            doc[nlines++][n] = '\0';
-            p += n;
-        } while (p < end && nlines < MAXLINES);
-        p = end;
-        if (last == '\r' && p[1] == '\n') p += 2;
-        else if (last != '\0') p++;
+    for (i = 0; i < len && text[i] != '\0' && bodylen < MAXTEXT; i++) {
+        if (text[i] == '\r') {
+            if (i + 1 < len && text[i + 1] == '\n') continue;
+            body[bodylen++] = '\n';
+        } else body[bodylen++] = text[i];
     }
     free(text);
-    if (nlines == 0) nlines = 1;
+    while (bodylen > 0 && body[bodylen - 1] == '\n') bodylen--;
+    builddoc();
 }
 
 /* Is there anything in the entry but the date? */
@@ -871,38 +946,41 @@ static void load(void)
 static bool docisblank(void)
 {
     char prefix[40];
-    int i;
+    int n = bodylen;
 
     dateprefix(prefix);
     trim((byte *)prefix);
-    for (i = 0; i < nlines; i++) {
-        trim(doc[i]);
-        if (doc[i][0] == '\0') continue;
-        if (i == 0 && strcmp((char *)doc[0], prefix) == 0) continue;
-        return false;
-    }
-    return true;
+    while (n > 0 && (body[n - 1] == ' ' || body[n - 1] == '\n')) n--;
+    return n == 0 || (n == (int)strlen(prefix) &&
+                      memcmp(body, prefix, n) == 0);
 }
+
+/* Store the entry: a line for each paragraph, without the spaces at its */
+/* end, and without empty paragraphs at the end of the entry             */
 
 static bool save(void)
 {
     byte *text;
     long len = 0;
-    int i, last = 0;
+    int p, e, q, end = bodylen;
 
     if (docisblank()) {
         written = false;
         return (db_delete(daynumber(&day)) == 0);
     }
-    for (i = 0; i < nlines; i++)
-        if (doc[i][0] != '\0') last = i;
-    text = (byte *)malloc((last + 1) * (PADW + 2) + 1);
+    text = (byte *)malloc(bodylen * 2 + 3);
     if (text == NULL) return false;
-    for (i = 0; i <= last; i++)
-        len += sprintf((char *)text + len, "%s\r\n", doc[i]);
+    while (end > 0 && (body[end - 1] == ' ' || body[end - 1] == '\n')) end--;
+    for (p = 0; p < end; p = e + 1) {
+        for (e = p; e < end && body[e] != '\n'; e++) ;
+        for (q = e; q > p && body[q - 1] == ' '; q--) ;
+        memcpy(text + len, body + p, q - p);
+        len += q - p;
+        text[len++] = '\r';
+        text[len++] = '\n';
+    }
     written = storeentry(daynumber(&day), text, len, CURKEY);
     free(text);
-    nlines = last + 1;
     return written;
 }
 
@@ -1051,200 +1129,224 @@ static void hookinsertmodetoggle(bool insertmode)
     writestatus(_hangulmode, insertmode);
 }
 
-/* What ends the editing of a line */
-
-enum {
-    A_NONE, A_ENTER, A_UP, A_DOWN, A_PGUP, A_PGDN, A_TOP, A_BOTTOM,
-    A_JOINPREV, A_JOINNEXT, A_WRAP, A_SAVE, A_CANCEL
-};
-
 /*
- * Edit line cur of the entry with the line input of the library, starting
- * at column *col.  The keys that the line input does not know, and the
- * ones that concern more than one line, end it; the function returns what
- * is to be done and the column of the cursor.  For A_WRAP the keys that
- * did not fit are left in *pending and are typed again on the next line.
- *
- * A Hangul character that is being built in the last cells of the line
- * goes on below as a whole when the next key does not combine with it,
- * so it is typed again from its keys; they are kept in syl[].
+ * The writing editor.  The text flows over the lines like in a word
+ * processor: it is laid out again after every change.  Keys come through
+ * the Hangul input of the library, which builds the characters and draws
+ * the one being built at the cursor; a character being built has its
+ * place held in the text (HOLD1, HOLD2) until it is complete.
  */
 
-#define MAXPENDING 8
+static input_t editinput;
+static byte under[3];                   /* The character at the cursor */
+static byte shown[PADH][PADW + 1];      /* The lines on the screen     */
+static byte before[MAXTEXT + 2];        /* The text when writing began */
+static int beforelen;
 
-typedef struct {
-    xkey_t key[MAXPENDING];
-    int n;
-} keyqueue_t;
-
-/* The cells in use in the line being edited, without the spaces after */
-
-static int usedlen(line_t *line)
+static int lineof(int p)
 {
-    int len = 0;
+    int i = nlines - 1;
 
-    while (len < (int)line_getmax(line) && line->str[len] != '\0') len++;
-    while (len > 0 && line->str[len - 1] == ' ') len--;
-    return len;
+    while (i > 0 && lstart[i] > p) i--;
+    return i;
 }
 
-static int editline(int cur, int *col, keyqueue_t *pending)
+/* The character before p, and the place in line i nearest to column col */
+
+static int prevpos(int p)
 {
-    byte *text = doc[cur];
-    byte saved[PADW + 1];
-    line_t *line;
-    xkey_t xkey, syl[MAXPENDING - 1];
-    int nsyl = 0;       /* The keys of the character being built; -1 */
-                        /* when they are not known                   */
-    int action = A_NONE, k, curp, len, i;
-    bool printable, wascombi, atend, isnew;
+    int q;
 
-    hgotoxy(PADX, PADY + cur - top);
-    line = line_getline(text, PADW);
-    if (line == NULL) return A_CANCEL;
-
-    len = strlen((char *)text);
-    if (*col > len) *col = len;
-    *col = fit(text, *col);
-    line_setcurp(line, *col, *col);
-
-    do {
-        if (pending->n > 0) {
-            xkey = pending->key[0];
-            pending->n--;
-            for (i = 0; i < pending->n; i++)
-                pending->key[i] = pending->key[i + 1];
-        } else getxkey(&xkey);
-
-        k = xkey.key;
-        printable = false;
-        if (k != NUL && action == A_NONE) {
-            curp = line_getcurp(line);
-            len = usedlen(line);
-
-            if (k == _key.enter) action = A_ENTER;
-            else if (k == ESC) action = A_CANCEL;
-            else if (k == ALT_X) action = A_SAVE;
-            else if (k == UPARROW) action = A_UP;
-            else if (k == DOWNARROW) action = A_DOWN;
-            else if (k == PGUPKEY) action = A_PGUP;
-            else if (k == PGDNKEY) action = A_PGDN;
-            else if (k == CTRL_HOME || k == CTRL_PGUP) action = A_TOP;
-            else if (k == CTRL_END || k == CTRL_PGDN) action = A_BOTTOM;
-            else if (!line_iscombi(line)) {
-                if (k == _key.delleft && curp == 0) action = A_JOINPREV;
-                else if (k == _key.delchar && curp >= len)
-                    action = A_JOINNEXT;
-                else if (k >= ' ' && k < 0x7f && curp >= len &&
-                         curp > PADW - 2 && !checkhankey(&xkey)) {
-                    /* No room for another character: go on below */
-                    pending->key[0] = xkey;
-                    pending->n = 1;
-                    action = A_WRAP;
-                }
-            }
-            /* The line input ends with its enter key, which also */
-            /* completes a Hangul character that is being built   */
-            if (action != A_NONE) xkey_set(&xkey, _key.enter);
-            else printable = k >= ' ' && k < 0x7f && !checkhankey(&xkey);
-        }
-
-        wascombi = line_iscombi(line);
-        curp = line_getcurp(line);
-        atend = wascombi && curp >= PADW - 3 && usedlen(line) <= curp + 2;
-        if (atend) memcpy(saved, line->str, curp);
-
-        line_getline_c(&line, &xkey);
-        if (line_isend(line)) break;
-
-        /* Whether the key began a new character: the one before it  */
-        /* was then completed (input.hstr).  At the end of the line  */
-        /* the cursor may stay where it was, on the old character    */
-
-        isnew = line_iscombi(line) &&
-                (!wascombi || line->input.hstr[0] != '\0');
-
-        if (atend && printable && nsyl > 0 &&
-            (!line_iscombi(line) || isnew)) {
-            /* The key did not combine and there is no room after the  */
-            /* character that was being built: the line ends before it, */
-            /* and its keys and this one are typed again on the next   */
-            /* line                                                     */
-            for (i = 0; i < nsyl; i++) pending->key[i] = syl[i];
-            pending->key[nsyl] = xkey;
-            pending->n = nsyl + 1;
-            action = A_WRAP;
-            xkey_set(&xkey, _key.enter);
-            line_getline_c(&line, &xkey);
-            memcpy(text, saved, curp);
-            text[curp] = '\0';
-            break;
-        }
-
-        if (printable && !line_iscombi(line) &&
-            line_getcurp(line) > PADW - 2 &&
-            line_getcurp(line) >= usedlen(line)) {
-            /* The line has just been filled: go on below at once */
-            action = A_WRAP;
-            xkey_set(&xkey, _key.enter);
-            line_getline_c(&line, &xkey);
-            break;
-        }
-
-        /* Follow the keys of the character being built */
-
-        if (k == NUL) continue;
-        if (!line_iscombi(line)) nsyl = 0;
-        else if (!printable) {
-            if (k == _key.delleft && wascombi && nsyl > 0 &&
-                line_getcurp(line) == curp)
-                nsyl--;
-            else nsyl = -1;
-        } else if (!isnew) {
-            if (nsyl >= 0 && nsyl < MAXPENDING - 1) syl[nsyl++] = xkey;
-            else nsyl = -1;
-        } else {
-            /* A new character; with a consonant and a vowel it has taken */
-            /* the last consonant of the one before (닭 + ㅏ -> 달가)     */
-            if (wascombi && nsyl > 0 && line->input.han.initial != H1_FC &&
-                line->input.han.medial != H2_FC)
-                syl[0] = syl[nsyl - 1], syl[1] = xkey, nsyl = 2;
-            else syl[0] = xkey, nsyl = 1;
-        }
-    } while (!line_isend(line));
-
-    *col = _lastp;
-    trim(text);
-    return (action == A_NONE) ? A_ENTER : action;
+    if (p <= 0) return 0;
+    if (body[p - 1] == '\n') return p - 1;
+    for (q = lstart[lineof(p - 1)]; q + charsize(q) < p; q += charsize(q)) ;
+    return q;
 }
 
-/* The entry as it was when the writing began, to tell whether it has */
-/* been changed; the lines without the spaces at their ends           */
-
-static byte before[MAXLINES][PADW + 1];
-static int nbefore;
-
-static void keepbefore(void)
+static int nextpos(int p)
 {
-    int i;
+    return (p < bodylen) ? p + charsize(p) : p;
+}
 
-    memcpy(before, doc, sizeof(before));
-    for (i = 0; i < nlines; i++) trim(before[i]);
-    nbefore = nlines;
+static int colpos(int i, int col)
+{
+    int q = lstart[i], e = lineend(i);
+
+    while (q < e && q - lstart[i] + charsize(q) <= col) q += charsize(q);
+    if (softend(i) && q >= e) q = prevpos(e);
+    return q;
+}
+
+/* Change the text at the cursor; false if it would be too long */
+
+static bool insertbytes(const byte *s, int n)
+{
+    if (bodylen + n > MAXTEXT) return false;
+    memmove(body + pos + n, body + pos, bodylen - pos);
+    memcpy(body + pos, s, n);
+    bodylen += n;
+    layout();
+    if (!overflowed) return true;
+    memmove(body + pos, body + pos + n, bodylen - pos - n);
+    bodylen -= n;
+    layout();
+    return false;
+}
+
+static void deletebytes(int p, int n)
+{
+    memmove(body + p, body + p + n, bodylen - p - n);
+    bodylen -= n;
+}
+
+/* In overwrite mode a new character takes the place of the one at the */
+/* cursor, but not of the end of a paragraph                           */
+
+static void overwrite(void)
+{
+    if (!_insertmode && pos < bodylen && body[pos] != '\n')
+        deletebytes(pos, charsize(pos));
+}
+
+/* Draw the lines that have changed, with the line of the cursor on the */
+/* screen; a step of one line moves the picture                         */
+
+static void refresh(int want)
+{
+    char line[PADW + 1];
+    int row, i, old = top;
+
+    builddoc();
+    row = lineof(pos);
+    if (row < want) want = row;
+    if (row >= want + PADH) want = row - PADH + 1;
+    if (want > nlines - PADH) want = nlines - PADH;
+    if (want < 0) want = 0;
+    if (want == old + 1) {
+        hscrollxy(PADX, PADY, PADX + PADW - 1, PADY + PADH - 1, 16);
+        memmove(shown[0], shown[1], (PADH - 1) * (PADW + 1));
+        shown[PADH - 1][0] = '\0';
+    } else if (want == old - 1) {
+        hbackscrollxy(PADX, PADY, PADX + PADW - 1, PADY + PADH - 1, 16);
+        memmove(shown[1], shown[0], (PADH - 1) * (PADW + 1));
+        shown[0][0] = '\0';
+    } else if (want != old)
+        for (i = 0; i < PADH; i++) shown[i][0] = '\0';
+    top = want;
+    for (i = 0; i < PADH; i++) {
+        sprintf(line, "%-*s", PADW, (top + i < nlines) ?
+                (char *)doc[top + i] : "");
+        if (strcmp(line, (char *)shown[i]) != 0) {
+            hputsxy(PADX, PADY + i, line);
+            strcpy((char *)shown[i], line);
+        }
+    }
+    drawscrollbar();
+}
+
+/* Put the graphic cursor of the library where the cursor is */
+
+static void placecursor(void)
+{
+    int row = lineof(pos), col = pos - lstart[row];
+
+    if (col > PADW) col = PADW;
+    hgotoxy(PADX + col, PADY + row - top);
+    if (holding || pos >= bodylen || body[pos] == '\n')
+        strcpy((char *)under, holding ? "  " : " ");
+    else {
+        under[0] = body[pos];
+        under[1] = (charsize(pos) == 2) ? body[pos + 1] : '\0';
+        under[2] = '\0';
+    }
+    csr_setbuf(&editinput, under);
+}
+
+enum { E_NONE, E_SAVE, E_CANCEL };
+
+/* Do what a key, or a step of the Hangul input, asks for */
+
+static int editkey(int kind, int k, int *wantcol, int *want)
+{
+    static const byte hold[2] = {HOLD1, HOLD2};
+    byte c = (byte)k;
+    int row = lineof(pos), p;
+    bool keepcol = false;
+
+    switch (kind) {
+    case HANCOMBI1ST:   /* A character begins */
+        overwrite();
+        if (insertbytes(hold, 2)) holding = true;
+        else inp_init(&editinput);
+        return E_NONE;
+    case HANCOMBI:      /* It grows */
+        return E_NONE;
+    case HANNULL:       /* It was taken back with <Backspace> */
+        if (holding) deletebytes(pos, 2), holding = false;
+        return E_NONE;
+    case HANGUL1ST:     /* It is complete: its two bytes */
+        if (!holding) {
+            overwrite();
+            if (!insertbytes(hold, 2)) return E_NONE;
+            holding = true;
+        }
+        body[pos] = c;
+        return E_NONE;
+    case HANGUL2ND:
+        if (holding) {
+            body[pos + 1] = c;
+            pos += 2;
+            holding = false;
+        }
+        *wantcol = pos - lstart[lineof(pos)];
+        return E_NONE;
+    }
+
+    if (k == ALT_X) return E_SAVE;
+    if (k == ESC) return E_CANCEL;
+    if (k == _key.enter) {
+        if (insertbytes((const byte *)"\n", 1)) pos++;
+    } else if (k == _key.delleft) {
+        p = prevpos(pos);
+        deletebytes(p, pos - p);
+        pos = p;
+    } else if (k == _key.delchar) {
+        if (pos < bodylen) deletebytes(pos, charsize(pos));
+    } else if (k == LEFTARROW) pos = prevpos(pos);
+    else if (k == RIGHTARROW) pos = nextpos(pos);
+    else if (k == UPARROW || k == DOWNARROW || k == PGUPKEY ||
+             k == PGDNKEY) {
+        int step = (k == UPARROW) ? -1 : (k == DOWNARROW) ? 1 :
+                   (k == PGUPKEY) ? -(PADH - 1) : PADH - 1;
+
+        if (k == PGUPKEY || k == PGDNKEY) *want = top + step;
+        row += step;
+        if (row < 0) row = 0;
+        if (row > nlines - 1) row = nlines - 1;
+        pos = colpos(row, *wantcol);
+        keepcol = true;
+    } else if (k == HOMEKEY) pos = lstart[row];
+    else if (k == ENDKEY)
+        pos = softend(row) ? prevpos(lineend(row)) : lineend(row);
+    else if (k == CTRL_HOME || k == CTRL_PGUP) pos = 0;
+    else if (k == CTRL_END || k == CTRL_PGDN) pos = bodylen;
+    else if (k == INSKEY) {
+        _insertmode = !_insertmode;
+        hookinsertmodetoggle(_insertmode);
+    } else if (k >= ' ' && k < 0x7f) {
+        overwrite();
+        if (insertbytes(&c, 1)) pos++;
+    }
+    if (!keepcol) {
+        layout();
+        *wantcol = pos - lstart[lineof(pos)];
+    }
+    return E_NONE;
 }
 
 static bool changed(void)
 {
-    byte line[PADW + 1];
-    int i;
-
-    if (nlines != nbefore) return true;
-    for (i = 0; i < nlines; i++) {
-        strcpy((char *)line, (char *)doc[i]);
-        trim(line);
-        if (strcmp((char *)line, (char *)before[i]) != 0) return true;
-    }
-    return false;
+    return bodylen != beforelen || memcmp(body, before, bodylen) != 0;
 }
 
 static bool confirm(char *question);
@@ -1252,127 +1354,66 @@ static bool confirm(char *question);
 static void writeentry(void)
 {
     char prefix[40];
-    keyqueue_t pending;
-    int cur, col, action, want, i;
-    int dirty = 0;      /* The first line that has to be drawn again */
+    xkey_t xkey;
+    int wantcol, want, result = E_NONE, i;
 
     /* A new entry starts with the date; an old one goes on at its end */
 
     if (!written) {
         cleardoc();
         dateprefix(prefix);
-        strcpy((char *)doc[0], prefix);
+        strcpy((char *)body, prefix);
+        bodylen = strlen(prefix);
     }
-    keepbefore();
-    cur = nlines - 1;
-    col = strlen((char *)doc[cur]);
-    pending.n = 0;
+    memcpy(before, body, bodylen);
+    beforelen = bodylen;
+    pos = bodylen;
+    holding = false;
+    inp_init(&editinput);
 
     _hangulmode = true;
     hookhangulmodetoggle(_hangulmode);
     hsetbkcolor(PAPER);
     hsetcolor(INK);
 
-    want = top;
+    for (i = 0; i < PADH; i++) shown[i][0] = '\0';
+    refresh(top);
+    layout();
+    wantcol = pos - lstart[lineof(pos)];
+
     for (;;) {
-        /* Keep the line of the cursor on the screen, and draw only */
-        /* what has changed                                         */
-
-        if (want > nlines - PADH) want = nlines - PADH;
-        if (want < 0) want = 0;
-        if (cur < want) want = cur;
-        if (cur >= want + PADH) want = cur - PADH + 1;
-        if (want != top) {
-            int oldtop = top;
-
-            scrollto(want);
-            if (top != oldtop + 1 && top != oldtop - 1) dirty = MAXLINES;
+        getxkey(&xkey);
+        placecursor();
+        inp_getxch_c(&editinput, &xkey);
+        while (inp_isinput(&editinput)) {
+            want = top;
+            result = editkey(inp_getkind(&editinput),
+                             inp_getkey(&editinput), &wantcol, &want);
+            if (result != E_NONE) break;
+            refresh(want);
+            placecursor();
+            inp_getxch_c(&editinput, NULL);
         }
-        for (i = (dirty > top) ? dirty : top; i < top + PADH; i++)
-            drawline(i);
-        if (dirty < MAXLINES) drawscrollbar();
-        dirty = MAXLINES;
-
-        action = editline(cur, &col, &pending);
-        want = top;
-
-        switch (action) {
-        case A_ENTER:       /* Split the line at the cursor */
-            if (!insertline(cur + 1)) break;
-            col = fit(doc[cur], col);
-            strcpy((char *)doc[cur + 1], (char *)doc[cur] + col);
-            doc[cur][col] = '\0';
-            dirty = cur;
-            cur++;
-            col = 0;
-            break;
-        case A_WRAP:
-            if (!insertline(cur + 1)) {
-                pending.n = 0;
-                break;
-            }
-            dirty = cur;    /* It may have lost its last character */
-            cur++;
-            col = 0;
-            break;
-        case A_UP:
-            if (cur > 0) cur--;
-            break;
-        case A_DOWN:
-            if (cur < nlines - 1) cur++;
-            break;
-        case A_PGUP:
-            cur -= PADH - 1;
-            if (cur < 0) cur = 0;
-            want = top - (PADH - 1);
-            break;
-        case A_PGDN:
-            cur += PADH - 1;
-            if (cur > nlines - 1) cur = nlines - 1;
-            want = top + (PADH - 1);
-            break;
-        case A_TOP:
-            cur = 0;
-            col = 0;
-            break;
-        case A_BOTTOM:
-            cur = nlines - 1;
-            col = PADW;
-            break;
-        case A_JOINPREV:    /* <Backspace> at the beginning of a line */
-            if (cur == 0) break;
-            col = strlen((char *)doc[cur - 1]);
-            if (col + strlen((char *)doc[cur]) > PADW) break;
-            strcat((char *)doc[cur - 1], (char *)doc[cur]);
-            deleteline(cur);
-            cur--;
-            dirty = cur;
-            break;
-        case A_JOINNEXT:    /* <Del> at the end of a line */
-            if (cur >= nlines - 1) break;
-            if (strlen((char *)doc[cur]) + strlen((char *)doc[cur + 1]) > PADW)
-                break;
-            strcat((char *)doc[cur], (char *)doc[cur + 1]);
-            deleteline(cur + 1);
-            dirty = cur;
-            break;
-        case A_SAVE:
+        if (result == E_SAVE) {
             if (!save()) {
                 status(" 저장하지 못했습니다. 아무 글쇠나 누르세요.");
                 getxch();
             }
+            builddoc();
             settop(top);
             drawtext();
             return;
-        case A_CANCEL:      /* Ask first if anything would be lost */
-            if (changed() &&
-                !confirm(" 고친 내용을 버리고 작성을 취소할까요? (~Y~/~N~)"))
-                break;
-            /* Fall through */
-        default:
-            load();
-            drawtext();
-            return;
+        }
+        if (result == E_CANCEL) {   /* Ask first if anything would be lost */
+            result = E_NONE;
+            if (!changed() ||
+                confirm(" 고친 내용을 버리고 작성을 취소할까요? (~Y~/~N~)")) {
+                load();
+                drawtext();
+                return;
+            }
+            hsetbkcolor(PAPER);
+            hsetcolor(INK);
         }
     }
 }
@@ -1680,7 +1721,7 @@ static void redraw(void)
 
 /** The settings window ****************************************************/
 
-#define NITEMS 11
+#define NITEMS 12
 
 /* The colors on the status line can also be left to the program */
 
@@ -1704,7 +1745,8 @@ static void drawsetitem(int i, bool selected)
 {
     static char *label[NITEMS] = {
         "제목", "배경색", "글자색", "제목 상자색", "상태줄 색",
-        "단축키 색", "구분선 색", "설명 색", "글꼴", "자판", "암호"
+        "단축키 색", "구분선 색", "설명 색", "글꼴", "자판", "줄 나눔",
+        "암호"
     };
     char value[80], text[80];
 
@@ -1719,6 +1761,7 @@ static void drawsetitem(int i, bool selected)
     case 7:  sprintf(value, "< %s >", inkname(cfg.barink));      break;
     case 8:  sprintf(value, "< %s >", fonts[cfg.font].name);     break;
     case 9:  sprintf(value, "< %s >", keyboards[cfg.keyboard]);  break;
+    case 10: sprintf(value, "< %s >", wraps[cfg.wrap]);          break;
     default: sprintf(value, "%s", haskey ? "걸려 있음" : "없음");  break;
     }
     sprintf(text, " %-12s %-32s", label[i], value);
@@ -1838,7 +1881,7 @@ static void settings(void)
                 edittitle();
                 drawheader();           /* Only what the title touches */
                 drawsetitem(item, true);
-            } else if (item == 10) {
+            } else if (item == 11) {
                 changepassword();
                 drawsetitem(item, true);
                 status(SETSTATUS);
@@ -1879,6 +1922,13 @@ static void settings(void)
                                NKEYBOARDS;
                 applykeyboard();
                 break;
+            case 10:    /* The text on the screen is laid out again */
+                cfg.wrap = (cfg.wrap + delta + NWRAPS) % NWRAPS;
+                builddoc();
+                settop(top);
+                drawscrollbar();
+                repaint(item);
+                break;
             }
             applycolors();
             if (item != 0) drawsetitem(item, true);
@@ -1917,8 +1967,8 @@ static char *helptext[] = {
     "        ~상/하~ ~PgUp~ ~PgDn~ 스크롤  ~Esc~ 종료",
     "",
     "[작성]  ~Alt-X~ 작성 마침  ~Esc~ 취소  ~Ins~ 삽입/수정",
-    "        ~Shift-Space~ ~F2~ 한/영  ~Enter~ 줄 나누기",
-    "        ~Backspace~ ~Del~ 줄 잇기  ~Ctrl+Home~/~End~ 처음/끝",
+    "        ~Shift-Space~ ~F2~ 한/영  ~Enter~ 문단 나누기",
+    "        ~Home~/~End~ 줄 처음/끝  ~Ctrl+Home~/~End~ 일기 처음/끝",
     "",
     "[달력]  ~방향키~ 날짜  ~PgUp~ ~PgDn~ 달  ~Ctrl+PgUp~ ~PgDn~ 해",
     "        ~Ctrl+좌/우~ 작성날  ~Home~ 오늘  ~Enter~ 열기",

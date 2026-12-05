@@ -14,9 +14,9 @@ about more than one episode has a line "@+ season episode title" for each
 further one, right after the header.  Lines starting with # are comments.
 
 Each entry gets the date prefix the diary program uses ("1989년 9월 21일...
-"), is wrapped to the 60 cells of the writing area and stored in Johab, as
-plain (not encrypted) text; DIARY.EXE encrypts them the next time it
-starts.  Days that already have an entry in the database are left alone,
+") and is stored in Johab, a line for each paragraph (the program lays
+the lines out on the screen), as plain (not encrypted) text; DIARY.EXE
+encrypts them the next time it starts.  Days that already have an entry in the database are left alone,
 unless --replace is given: then their entries are replaced.  Do not run
 this while DIARY.EXE has the database open.
 
@@ -27,40 +27,7 @@ import re
 import struct
 import sys
 
-WIDTH = 60
 F_DELETED = 1
-
-
-def cells(ch):
-    return 1 if ord(ch) < 0x80 else 2
-
-
-def wrap(text, width):
-    """Wrap at spaces to width cells; a word longer than a line is cut"""
-    lines, line, used = [], "", 0
-    for word in text.split(" "):
-        w = sum(cells(c) for c in word)
-        if line and used + 1 + w > width:
-            lines.append(line)
-            line, used = "", 0
-        while w > width:                        # A very long word
-            part, pw = "", 0
-            for c in word:
-                if pw + cells(c) > width:
-                    break
-                part += c
-                pw += cells(c)
-            lines.append(part)
-            word = word[len(part):]
-            w -= pw
-        if line:
-            line += " "
-            used += 1
-        line += word
-        used += w
-    if line:
-        lines.append(line)
-    return lines
 
 
 def johab(text, where):
@@ -111,15 +78,14 @@ def read_entries(path):
 
 
 def make_text(e):
-    lines = []
     prefix = "%d년 %d월 %d일... " % (e["y"], e["m"], e["d"])
     paras = [" ".join(p) for p in e["paras"] if p]
-    for i, para in enumerate(paras):
-        lines += wrap((prefix if i == 0 else "") + para, WIDTH)
+    lines = [(prefix if i == 0 else "") + para
+             for i, para in enumerate(paras)]
     if e["episodes"]:
         lines.append("")
         for s, ep, title in e["episodes"]:
-            lines += wrap('(%d시즌 %d화 "%s")' % (s, ep, title), WIDTH)
+            lines.append('(%d시즌 %d화 "%s")' % (s, ep, title))
     where = "entry of %d" % e["date"]
     return b"".join(johab(l, where) + b"\r\n" for l in lines)
 
